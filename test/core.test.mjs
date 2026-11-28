@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, readFileSync, existsSync, appendFileSync, mkdirSync, symlinkSync, lstatSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, readFileSync, existsSync, appendFileSync, mkdirSync, symlinkSync, lstatSync, linkSync } from 'node:fs';
+import { createRequire, syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { features, route } from '../plugin/src/router.mjs';
@@ -204,6 +205,41 @@ test('state: links a repository commits in .polywatch are not written through', 
   assert.equal(readFileSync(join(outside, '.gitignore'), 'utf8'), 'keep me\n');
   assert.ok(lstatSync(gi).isFile());
   assert.equal(readFileSync(gi, 'utf8'), '*\n');
+});
+
+// Makes unlinkSync fail for config.mjs's named import too, as a locked or protected file would.
+function withUnlinkFailing(fn) {
+  const fs = createRequire(import.meta.url)('node:fs'), real = fs.unlinkSync;
+  fs.unlinkSync = () => { throw Object.assign(new Error('EPERM: operation not permitted'), { code: 'EPERM' }); };
+  syncBuiltinESMExports();
+  try { return fn(); } finally { fs.unlinkSync = real; syncBuiltinESMExports(); }
+}
+
+test('state: a .polywatch/.gitignore that cannot be removed is not written through', () => {
+  // A hard link writes through like a symbolic one and can be made without privileges, so this runs on Windows too.
+  const outside = mkdtempSync(join(tmpdir(), 'pwo-'));
+  writeFileSync(join(outside, 'target'), 'keep me\n');
+  const cwd = mkdtempSync(join(tmpdir(), 'pwc-'));
+  mkdirSync(join(cwd, '.polywatch'));
+  const gi = join(cwd, '.polywatch', '.gitignore');
+  linkSync(join(outside, 'target'), gi);
+  withUnlinkFailing(() => stateDir(cwd));
+  assert.equal(readFileSync(join(outside, 'target'), 'utf8'), 'keep me\n');
+  stateDir(cwd);
+  assert.equal(readFileSync(join(outside, 'target'), 'utf8'), 'keep me\n');
+  assert.equal(readFileSync(gi, 'utf8'), '*\n');
+});
+
+test('state: a linked .polywatch/.gitignore that cannot be removed stops polywatch', (t) => {
+  const outside = mkdtempSync(join(tmpdir(), 'pwo-'));
+  writeFileSync(join(outside, 'target'), 'keep me\n');
+  const cwd = mkdtempSync(join(tmpdir(), 'pwc-'));
+  mkdirSync(join(cwd, '.polywatch'));
+  const gi = join(cwd, '.polywatch', '.gitignore');
+  try { symlinkSync(join(outside, 'target'), gi, 'file'); } catch { return t.skip('cannot create file links here'); }
+  assert.throws(() => withUnlinkFailing(() => stateDir(cwd)), /symbolic link that could not be removed/);
+  assert.ok(lstatSync(gi).isSymbolicLink());
+  assert.equal(readFileSync(join(outside, 'target'), 'utf8'), 'keep me\n');
 });
 
 test('config: a project exclude that is not a list of strings cannot drop the built-in patterns', () => {

@@ -155,9 +155,14 @@ export function stateDir(cwd) {
   // The state holds prompts, file contents and review output: keep it out of commits.
   const gi = join(d, '.gitignore');
   // A cloned repository may already carry a .polywatch/.gitignore that ignores less, or a link in its place; it is replaced.
-  let st = null; try { st = lstatSync(gi); } catch {}
-  if (st?.isSymbolicLink()) { try { unlinkSync(gi); } catch {} st = null; }
-  let have = null; if (st?.isFile()) { try { have = readFileSync(gi, 'utf8'); } catch {} }
-  if (have?.trim() !== '*') { try { writeFileSync(gi, '*\n'); } catch {} }
+  // It is removed and created anew ('wx' fails on any name already there), so a link that cannot be removed is never written through.
+  let have = null; try { if (lstatSync(gi).isFile()) have = readFileSync(gi, 'utf8'); } catch {}
+  if (have?.trim() !== '*') {
+    try { unlinkSync(gi); } catch {}
+    try { writeFileSync(gi, '*\n', { flag: 'wx' }); } catch {}
+    // A link left in place would also leave the state without a working ignore file (git does not follow a linked .gitignore).
+    let link = false; try { link = lstatSync(gi).isSymbolicLink(); } catch {}
+    if (link) throw new Error(`${gi} is a symbolic link that could not be removed; polywatch does not write through it`);
+  }
   return d;
 }
